@@ -1,0 +1,6 @@
+{
+  "name": "智算房贷 - 专业房贷与提前还款测算分析器",
+  "description": "专业房贷还款计算器，支持商业贷款、公积金与组合贷款，提供等额本息/等额本金精确月供测算、提前还款减月供/缩期对比分析、走势图表可视化及一键导出Excel还款计划表。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
