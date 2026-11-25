@@ -25,8 +25,9 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
   const schedule = result.monthlySchedule;
   const yearly = result.yearlySchedule;
   const baselineSchedule = result.baseline?.monthlySchedule || [];
-
-  if (schedule.length === 0) return null;
+  const trendSchedule = result.hasPrepayment
+    ? schedule.filter((it) => !it.isPrepaymentMonth)
+    : schedule;
 
   // Chart dimensions
   const chartWidth = 800;
@@ -35,9 +36,13 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
   const innerWidth = chartWidth - padding.left - padding.right;
   const innerHeight = chartHeight - padding.top - padding.bottom;
 
-  // Max value for Trend chart (payment)
-  const maxPayment = Math.max(...schedule.map((it) => it.payment), 1);
-  const maxBalance = Math.max(...schedule.map((it) => it.remainingBalance), result.loanPrincipal);
+  // Max value for Trend chart (payment) - calculated from trendSchedule without lump-sum prepayment spike
+  const maxPayment =
+    trendSchedule.length > 0 ? Math.max(...trendSchedule.map((it) => it.payment), 1) : 1;
+  const maxBalance =
+    schedule.length > 0
+      ? Math.max(...schedule.map((it) => it.remainingBalance), result.loanPrincipal, 1)
+      : Math.max(result.loanPrincipal, 1);
 
   // SVG coordinate helpers
   const getX = (index: number, total: number) => {
@@ -62,9 +67,12 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
     return i === 0 ? `M ${pt.x},${pt.y}` : `${acc} L ${pt.x},${pt.y}`;
   }, '');
 
-  const balanceAreaD = `${balancePathD} L ${balancePoints[balancePoints.length - 1]?.x || 0},${
-    padding.top + innerHeight
-  } L ${padding.left},${padding.top + innerHeight} Z`;
+  const balanceAreaD =
+    balancePoints.length > 0
+      ? `${balancePathD} L ${balancePoints[balancePoints.length - 1]?.x || 0},${
+          padding.top + innerHeight
+        } L ${padding.left},${padding.top + innerHeight} Z`
+      : '';
 
   // Baseline balance path (if prepayment is active)
   let baselinePathD = '';
@@ -86,8 +94,8 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
   const totalPrincipal = result.loanPrincipal;
   const totalInterest = result.totalInterest;
   const totalAmount = totalPrincipal + totalInterest;
-  const principalRatio = totalPrincipal / totalAmount;
-  const interestRatio = totalInterest / totalAmount;
+  const principalRatio = totalAmount > 0 ? totalPrincipal / totalAmount : 1;
+  const interestRatio = totalAmount > 0 ? totalInterest / totalAmount : 0;
 
   // Donut geometry
   const donutSize = 220;
@@ -101,7 +109,8 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
   // Sensitivity Analysis across Interest Rates (2.0% to 5.5%)
   const sensitivityData = useMemo(() => {
     const isRemaining = config.calculationMode === 'remaining_loan';
-    const activeRate = isRemaining ? config.currentRate : config.annualRate;
+    const rawRate = isRemaining ? config.currentRate : config.annualRate;
+    const activeRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 3.3;
     const prepAmount = isRemaining
       ? (config.remainingPrepaymentAmount || 20) * 10000
       : (config.prepaymentAmount || 20) * 10000;
@@ -171,11 +180,12 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
 
     const minRate = sortedRates[0];
     const maxRate = sortedRates[sortedRates.length - 1];
+    const rateSpan = maxRate - minRate || 1;
     const maxInterest = Math.max(...points.map((p) => p.baseInterest), 1);
 
     // Compute SVG coordinates
     const chartPoints = points.map((p) => {
-      const x = padding.left + ((p.rate - minRate) / (maxRate - minRate)) * innerWidth;
+      const x = padding.left + ((p.rate - minRate) / rateSpan) * innerWidth;
       const yBase = padding.top + innerHeight - (p.baseInterest / (maxInterest * 1.08)) * innerHeight;
       const yPrep = padding.top + innerHeight - (p.prepInterest / (maxInterest * 1.08)) * innerHeight;
       return {
@@ -219,6 +229,14 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
       prepMode,
     };
   }, [config, padding.left, innerWidth, padding.top, innerHeight]);
+
+  if (schedule.length === 0) {
+    return (
+      <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-400">
+        请输入有效的贷款本金、期数与利率后查看还款走势图表
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-2xs">
@@ -300,7 +318,7 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
         {activeTab === 'trend' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between text-xs text-slate-500 flex-wrap gap-2">
-              <div className="flex items-center gap-4">
+              <div className="flex items-center gap-4 flex-wrap">
                 <span className="flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-xs bg-blue-600 inline-block"></span>
                   <span>偿还本金 (逐月增加)</span>
@@ -310,13 +328,10 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
                   <span>偿还利息 (逐月递减)</span>
                 </span>
                 {result.hasPrepayment && (
-                  <span className="flex items-center gap-1.5 text-emerald-600 font-medium">
-                    <span className="w-3 h-3 rounded-full bg-emerald-500 inline-block"></span>
-                    <span>
-                      {result.isRemainingMode
-                        ? `第1期 (${config.nextPaymentYear}年${config.nextPaymentMonth}月) 提前还款`
-                        : `第${config.prepaymentMonth}期提前还款`}
-                    </span>
+                  <span className="text-[11px] text-emerald-700 font-medium">
+                    {schedule[0]?.isPrepaymentMonth
+                      ? '已隐藏含大额提前还款的第1期，自第2期起展示正常月供走势'
+                      : `已过滤第${config.prepaymentMonth}期提前还款大额支出，展示常规月供走势`}
                   </span>
                 )}
               </div>
@@ -325,6 +340,11 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
               </span>
             </div>
 
+            {trendSchedule.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-500 bg-slate-50 rounded-lg border border-slate-100">
+                本次提前还款已在第1期全部结清剩余本金，后续无月供还款走势。
+              </div>
+            ) : (
             <div className="relative overflow-x-auto">
               <svg
                 viewBox={`0 0 ${chartWidth} ${chartHeight}`}
@@ -360,12 +380,12 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
                   );
                 })}
 
-                {/* Vertical Step Markers (Every 5 Years = 60 months) */}
-                {schedule.map((it, idx) => {
-                  if (it.monthIndex % 60 === 0 || it.monthIndex === 1) {
-                    const x = getX(idx, schedule.length);
+                {/* Vertical Step Markers (First displayed period + Every 5 Years = 60 months) */}
+                {trendSchedule.map((it, idx) => {
+                  if (idx === 0 || it.monthIndex % 60 === 0) {
+                    const x = getX(idx, trendSchedule.length);
                     return (
-                      <g key={idx}>
+                      <g key={it.monthIndex}>
                         <line
                           x1={x}
                           y1={padding.top}
@@ -381,7 +401,7 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
                           fill="#64748b"
                           fontFamily="monospace"
                         >
-                          {it.monthIndex === 1 ? '第1期' : `第${it.monthIndex / 12}年`}
+                          {idx === 0 ? `第${it.monthIndex}期` : `第${it.monthIndex / 12}年`}
                         </text>
                       </g>
                     );
@@ -389,17 +409,15 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
                   return null;
                 })}
 
-                {/* Sampled Bars or Curves for Trend */}
-                {/* Sampling down for performance and clean look */}
-                {schedule.map((item, idx) => {
-                  const step = Math.max(1, Math.floor(schedule.length / 90));
-                  if (idx % step !== 0 && !item.isPrepaymentMonth) return null;
+                {/* Sampled Bars for Trend (excluding prepayment lump-sum month) */}
+                {trendSchedule.map((item, idx) => {
+                  const step = Math.max(1, Math.floor(trendSchedule.length / 90));
+                  if (idx % step !== 0 && idx !== trendSchedule.length - 1) return null;
 
-                  const x = getX(idx, schedule.length);
-                  const barWidth = Math.max(3, innerWidth / (schedule.length / step) - 1.5);
+                  const x = getX(idx, trendSchedule.length);
+                  const barWidth = Math.max(3, innerWidth / (trendSchedule.length / step) - 1.5);
 
                   // Normalized height for interest & principal
-                  const totalPay = item.payment;
                   const interestHeight = (item.interest / (maxPayment * 1.1)) * innerHeight;
                   const principalHeight = (item.principal / (maxPayment * 1.1)) * innerHeight;
 
@@ -411,10 +429,9 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
 
                   return (
                     <g
-                      key={idx}
+                      key={item.monthIndex}
                       className="cursor-pointer transition-opacity"
-                      onMouseEnter={(e) => {
-                        const rect = e.currentTarget.getBoundingClientRect();
+                      onMouseEnter={() => {
                         setHoveredPoint({
                           index: idx,
                           x,
@@ -443,35 +460,45 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
                         opacity={isHovered ? 1 : 0.85}
                         rx="1"
                       />
-
-                      {/* Prepayment marker badge */}
-                      {item.isPrepaymentMonth && (
-                        <g>
-                          <line
-                            x1={x}
-                            y1={padding.top}
-                            x2={x}
-                            y2={padding.top + innerHeight}
-                            stroke="#10B981"
-                            strokeWidth="2"
-                            strokeDasharray="4 2"
-                          />
-                          <circle cx={x} cy={padding.top + 6} r="4" fill="#10B981" />
-                          <text
-                            x={x}
-                            y={padding.top - 8}
-                            textAnchor="middle"
-                            fontSize="10"
-                            fontWeight="bold"
-                            fill="#047857"
-                          >
-                            提前还款
-                          </text>
-                        </g>
-                      )}
                     </g>
                   );
                 })}
+
+                {/* Prepayment Inflection Marker (when prepayment occurred mid-schedule after period 1) */}
+                {result.hasPrepayment && !schedule[0]?.isPrepaymentMonth && (() => {
+                  const postPrepIdx = trendSchedule.findIndex(
+                    (it) => it.monthIndex > config.prepaymentMonth
+                  );
+                  if (postPrepIdx <= 0) return null;
+                  const markerX =
+                    (getX(postPrepIdx - 1, trendSchedule.length) +
+                      getX(postPrepIdx, trendSchedule.length)) /
+                    2;
+                  return (
+                    <g pointerEvents="none">
+                      <line
+                        x1={markerX}
+                        y1={padding.top}
+                        x2={markerX}
+                        y2={padding.top + innerHeight}
+                        stroke="#10B981"
+                        strokeWidth="1.5"
+                        strokeDasharray="4 2"
+                      />
+                      <circle cx={markerX} cy={padding.top + 6} r="3.5" fill="#10B981" />
+                      <text
+                        x={markerX}
+                        y={padding.top - 8}
+                        textAnchor="middle"
+                        fontSize="10"
+                        fontWeight="bold"
+                        fill="#047857"
+                      >
+                        提前还款节点
+                      </text>
+                    </g>
+                  );
+                })()}
 
                 {/* Tooltip Overlay */}
                 {hoveredPoint && (
@@ -547,6 +574,7 @@ export const RepaymentCharts: React.FC<RepaymentChartsProps> = ({ config, result
                 </div>
               )}
             </div>
+            )}
           </div>
         )}
 

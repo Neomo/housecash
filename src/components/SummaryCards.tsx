@@ -10,7 +10,10 @@ interface SummaryCardsProps {
 
 export const SummaryCards: React.FC<SummaryCardsProps> = ({ config, result }) => {
   const isRemaining = result.isRemainingMode;
-  const interestRatio = ((result.totalInterest / result.loanPrincipal) * 100).toFixed(1);
+  const interestRatio =
+    result.loanPrincipal > 0
+      ? ((result.totalInterest / result.loanPrincipal) * 100).toFixed(1)
+      : '0.0';
 
   const finishYear =
     result.monthlySchedule.length > 0
