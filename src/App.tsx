@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { LoanInputConfig } from './types/mortgage';
 import { calculateMortgage } from './utils/mortgageCalculator';
 import { exportMortgageToExcel } from './utils/excelExport';
@@ -16,6 +16,9 @@ import {
   ArrowRight,
   History,
 } from 'lucide-react';
+
+const STORAGE_KEY_CONFIG = 'smart_mortgage_config_v1';
+const STORAGE_KEY_VIEW = 'smart_mortgage_active_view_v1';
 
 const DEFAULT_CONFIG: LoanInputConfig = {
   // Default to the in-progress remaining loan mode
@@ -57,10 +60,104 @@ const DEFAULT_CONFIG: LoanInputConfig = {
   remainingProvidentRate: 2.85,
 };
 
+function loadSavedConfig(): LoanInputConfig {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY_CONFIG);
+    if (!raw) return DEFAULT_CONFIG;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return DEFAULT_CONFIG;
+    }
+
+    const merged: LoanInputConfig = { ...DEFAULT_CONFIG, ...parsed };
+
+    // Validate enum fields
+    if (merged.calculationMode !== 'full_cycle' && merged.calculationMode !== 'remaining_loan') {
+      merged.calculationMode = DEFAULT_CONFIG.calculationMode;
+    }
+    if (
+      merged.loanType !== 'commercial' &&
+      merged.loanType !== 'provident' &&
+      merged.loanType !== 'combined'
+    ) {
+      merged.loanType = DEFAULT_CONFIG.loanType;
+    }
+    if (
+      merged.repaymentMethod !== 'equal_payment' &&
+      merged.repaymentMethod !== 'equal_principal'
+    ) {
+      merged.repaymentMethod = DEFAULT_CONFIG.repaymentMethod;
+    }
+
+    // Ensure numeric fields are finite numbers
+    const numericKeys: (keyof LoanInputConfig)[] = [
+      'totalAmount',
+      'termYears',
+      'annualRate',
+      'startYear',
+      'startMonth',
+      'commercialAmount',
+      'commercialRate',
+      'providentAmount',
+      'providentRate',
+      'prepaymentMonth',
+      'prepaymentAmount',
+      'remainingPrincipal',
+      'remainingMonths',
+      'currentRate',
+      'nextPaymentYear',
+      'nextPaymentMonth',
+      'remainingPrepaymentAmount',
+      'remainingCommercialPrincipal',
+      'remainingCommercialRate',
+      'remainingProvidentPrincipal',
+      'remainingProvidentRate',
+    ];
+
+    for (const key of numericKeys) {
+      const val = merged[key];
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        (merged as unknown as Record<string, unknown>)[key] = DEFAULT_CONFIG[key];
+      }
+    }
+
+    return merged;
+  } catch {
+    return DEFAULT_CONFIG;
+  }
+}
+
+function loadSavedView(): 'calculator' | 'comparison' {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY_VIEW);
+    return raw === 'comparison' ? 'comparison' : 'calculator';
+  } catch {
+    return 'calculator';
+  }
+}
+
 export default function App() {
-  const [config, setConfig] = useState<LoanInputConfig>(DEFAULT_CONFIG);
-  const [activeView, setActiveView] = useState<'calculator' | 'comparison'>('calculator');
+  const [config, setConfig] = useState<LoanInputConfig>(loadSavedConfig);
+  const [activeView, setActiveView] = useState<'calculator' | 'comparison'>(loadSavedView);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Persist user input configuration to localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(config));
+    } catch {
+      // Ignore storage quota or private mode errors
+    }
+  }, [config]);
+
+  // Persist active view tab
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY_VIEW, activeView);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeView]);
 
   // Trigger calculation whenever config changes
   const result = useMemo(() => {
@@ -89,6 +186,11 @@ export default function App() {
   // Reset to default
   const handleReset = () => {
     setConfig(DEFAULT_CONFIG);
+    try {
+      window.localStorage.removeItem(STORAGE_KEY_CONFIG);
+    } catch {
+      // Ignore storage errors
+    }
     showToast('已重置为默认测算参数');
   };
 
